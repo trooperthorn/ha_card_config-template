@@ -12,7 +12,7 @@ Templates run with the viewing user's session. `hass` is the same object every c
 | --- | --- |
 | Templates cannot reach beyond the viewer's own Home Assistant permissions | enforced by Home Assistant, not by the card |
 | A malformed template fails loudly (console error with the template, expression, and variables) instead of rendering a wrong value | enforced |
-| Templates from one card cannot read another card's variables | enforced: variables are rebuilt per evaluation |
+| Templates from one card cannot read another card's variables | enforced: each card instance evaluates and caches its own variables |
 | The wrapped card receives only the evaluated configuration | enforced |
 | Sandboxing of template code | not present; templates run in page scope with access to `window` |
 
