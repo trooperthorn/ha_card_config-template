@@ -1,5 +1,11 @@
 # Decisions
 
+## 2026-12-06: `useDefineForClassFields: false`, and esbuild for the production build
+
+With `target: es2022` TypeScript defaults to define semantics for class fields, so the released bundle declared `_config` and `_helpers` as instance fields that hid the accessors Lit's legacy `@state` decorator installs on the prototype. Assigning `_config` in `setConfig` then queued no update, and a configuration change only reached the screen if a watched entity also changed. Lit documents `useDefineForClassFields: false` as required with `experimentalDecorators`; a test now checks that neither field is an own property.
+
+The production build moved from `@rollup/plugin-typescript` to `rollup-plugin-esbuild`, the pipeline `rollup.config.dev.js` already used, so dev and release builds compile TypeScript the same way. `@rollup/plugin-typescript`, `@rollup/plugin-commonjs` (every dependency ships ES modules), and `tslib` were removed. `home-assistant-js-websocket` was removed from the direct dependencies because nothing in `src/` imports it; it still arrives through `custom-card-helpers`.
+
 ## 2026-09-08: start from upstream `beta`, not `master` or `dev`
 
 Upstream carries three lines that do not contain each other. `master` is the 2021 code that imports from the deprecated `lit-element` entrypoint and is what every 1.3.x release ships; that import is the source of the browser warning "The main 'lit-element' module entrypoint is deprecated". `dev` holds 2025 feature work (1.3.7-beta.1). `beta` is a Lit 3 rebuild made from `master`, so it dropped the `dev` features, which is why 2.0.0-b1 regressed on embedded templates and multi-statement blocks.

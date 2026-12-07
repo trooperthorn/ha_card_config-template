@@ -20,6 +20,22 @@ export type ConfigObject = Record<string, unknown>;
 export type CreatedElement = HTMLElement & { hass?: HomeAssistant };
 export type EvalVars = Array<unknown> & { [key: string]: unknown };
 
+/**
+ * Everything a template needs, built once per `hass` snapshot and configuration:
+ * the merged variable definitions, their evaluated values, and one compiled evaluator.
+ */
+export interface EvalContext {
+  hass?: HomeAssistant;
+  states?: HomeAssistant['states'];
+  user?: HomeAssistant['user'];
+  namedVars: Record<string, string>;
+  arrayVars: string[];
+  vars: EvalVars;
+  /** Named variables that are valid parameter names, bound so templates can use them bare. */
+  boundNames: string[];
+  evaluator: (...args: unknown[]) => unknown;
+}
+
 export interface CardHelpers {
   createCardElement(config: unknown): CreatedElement;
   createRowElement(config: unknown): CreatedElement;

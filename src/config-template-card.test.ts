@@ -18,6 +18,8 @@ describe('ConfigTemplateCard logic', () => {
   afterEach(() => {
     vi.useRealTimers();
     delete (window as { loadCardHelpers?: unknown }).loadCardHelpers;
+    (ConfigTemplateCard as unknown as { _helpersPromise?: unknown })._helpersPromise = undefined;
+    vi.restoreAllMocks();
   });
 
   it('setConfig throws for invalid config shapes', () => {
@@ -131,7 +133,6 @@ describe('ConfigTemplateCard logic', () => {
   });
 
   it('shouldUpdate returns true when watched entity state changes', () => {
-    (card as unknown as { _initialized: boolean })._initialized = true;
     (card as unknown as { _config: unknown })._config = {
       ...baseConfig,
       entities: ['light.kitchen'],
@@ -172,7 +173,6 @@ describe('ConfigTemplateCard logic', () => {
   });
 
   it('shouldUpdate returns false when watched entity state is unchanged', () => {
-    (card as unknown as { _initialized: boolean })._initialized = true;
     (card as unknown as { _config: unknown })._config = {
       ...baseConfig,
       entities: ['light.kitchen'],
@@ -211,7 +211,6 @@ describe('ConfigTemplateCard logic', () => {
   });
 
   it('shouldUpdate returns true when templated entity id changes across hass snapshots', () => {
-    (card as unknown as { _initialized: boolean })._initialized = true;
     (card as unknown as { _config: unknown })._config = {
       ...baseConfig,
       entities: ['${vars.device}'],
@@ -360,7 +359,6 @@ describe('ConfigTemplateCard logic', () => {
   });
 
   it('shouldUpdate handles entities as a string template that evaluates to an array', () => {
-    (card as unknown as { _initialized: boolean })._initialized = true;
     (card as unknown as { _config: unknown })._config = {
       ...baseConfig,
       entities: "${Object.keys(states).filter(k => k.startsWith('light'))}",
@@ -422,7 +420,6 @@ describe('ConfigTemplateCard logic', () => {
   });
 
   it('shouldUpdate returns true when card helpers arrive after the first hass update', () => {
-    (card as unknown as { _initialized: boolean })._initialized = true;
     (card as unknown as { _config: unknown })._config = { ...baseConfig };
     card.hass = {
       states: { 'light.kitchen': { state: 'on', last_changed: '1', last_updated: '1' } },
@@ -452,7 +449,6 @@ describe('ConfigTemplateCard logic', () => {
         { from: 6000, color: 'red' },
       ],
     };
-    (card as unknown as { _initialized: boolean })._initialized = true;
     (card as unknown as { _config: unknown })._config = {
       type: 'custom:config-template-card',
       entities: ['sensor.meter_200a_power', 'sensor.solar_125a_power'],
@@ -599,5 +595,176 @@ describe('ConfigTemplateCard logic', () => {
 
     expect((card as unknown as { _helpers?: unknown })._helpers).toBeUndefined();
     expect(errorSpy).toHaveBeenCalled();
+  });
+
+  type Internals = {
+    _config: unknown;
+    _helpers: unknown;
+    _evaluateConfig: (config: Record<string, unknown>) => Record<string, unknown>;
+    _evaluateTemplate: (template: string) => unknown;
+    shouldUpdate: (props: Map<string, unknown>) => boolean;
+    render: () => unknown;
+    loadCardHelpers: () => Promise<void>;
+  };
+  const internals = (c: ConfigTemplateCard) => c as unknown as Internals;
+
+  it('keeps reactive fields as Lit accessors rather than shadowing class fields', () => {
+    // With define semantics the class fields hide Lit's accessors and setConfig no longer re-renders.
+    expect(Object.hasOwn(card, '_config')).toBe(false);
+    expect(Object.hasOwn(card, '_helpers')).toBe(false);
+  });
+
+  it('_evaluateConfig keeps null entries inside arrays', () => {
+    card.hass = { states: { 'light.kitchen': { state: 'on' } } } as never;
+    internals(card)._config = { ...baseConfig };
+
+    const evaluated = internals(card)._evaluateConfig({
+      list: [null, "${states['light.kitchen'].state}", { nested: null }],
+    });
+
+    expect(evaluated.list).toEqual([null, 'on', { nested: null }]);
+  });
+
+  it('_evaluateConfig returns a new object and leaves its input untouched', () => {
+    card.hass = { states: { 'light.kitchen': { state: 'on' } } } as never;
+    internals(card)._config = { ...baseConfig };
+    const input = { title: "${states['light.kitchen'].state}", rows: ['${1 + 1}'] };
+
+    const evaluated = internals(card)._evaluateConfig(input);
+
+    expect(evaluated).toEqual({ title: 'on', rows: [2] });
+    expect(input).toEqual({ title: "${states['light.kitchen'].state}", rows: ['${1 + 1}'] });
+  });
+
+  it('a variable name that is not a JavaScript identifier stays reachable through vars', () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    card.hass = { states: {} } as never;
+    internals(card)._config = {
+      ...baseConfig,
+      variables: { 'my-var': "'dashed'", class: "'reserved'", plain: "'ok'" },
+    };
+
+    expect(internals(card)._evaluateTemplate('${plain}')).toBe('ok');
+    expect(internals(card)._evaluateTemplate("${vars['my-var']}")).toBe('dashed');
+    expect(internals(card)._evaluateTemplate("${vars['class']}")).toBe('reserved');
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("'my-var'"));
+  });
+
+  it('evaluates variables once per hass snapshot across shouldUpdate and render', () => {
+    let evaluations = 0;
+    (globalThis as { __countEval?: () => number }).__countEval = () => ++evaluations;
+    const helpers = { createCardElement: vi.fn(() => document.createElement('div')) };
+    internals(card)._helpers = helpers;
+    internals(card)._config = {
+      type: 'custom:config-template-card',
+      entities: ['${A}'],
+      variables: { A: "(__countEval(), 'light.kitchen')", B: '(__countEval(), 2)', C: '(__countEval(), 3)' },
+      card: { type: 'entities', t1: '${A}', t2: '${B}', t3: 'x ${C}', t4: '${B + C}', rows: ['${A}'] },
+    };
+    const oldHass = { states: { 'light.kitchen': { state: 'off' } } };
+    card.hass = { states: { 'light.kitchen': { state: 'on' } } } as never;
+
+    expect(internals(card).shouldUpdate(new Map([['hass', oldHass]]))).toBe(true);
+    internals(card).render();
+
+    // Three variables for each of the two snapshots, regardless of how many templates use them.
+    expect(evaluations).toBe(6);
+    expect(helpers.createCardElement).toHaveBeenCalledWith(
+      expect.objectContaining({ t1: 'light.kitchen', t2: 2, t3: 'x 3', t4: 5, rows: ['light.kitchen'] }),
+    );
+    delete (globalThis as { __countEval?: unknown }).__countEval;
+  });
+
+  it('re-evaluates variables after the configuration changes', () => {
+    card.hass = { states: {} } as never;
+    internals(card)._config = { ...baseConfig, variables: { A: "'first'" } };
+    expect(internals(card)._evaluateTemplate('${A}')).toBe('first');
+
+    internals(card)._config = { ...baseConfig, variables: { A: "'second'" } };
+    expect(internals(card)._evaluateTemplate('${A}')).toBe('second');
+  });
+
+  it('shouldUpdate returns true when a templated entity list switches to other entities', () => {
+    internals(card)._config = {
+      ...baseConfig,
+      entities: "${states['input_select.room'].state === 'a' ? ['light.a'] : ['light.b']}",
+    };
+    const lightA = { state: 'on' };
+    const lightB = { state: 'off' };
+    const oldHass = { states: { 'input_select.room': { state: 'a' }, 'light.a': lightA, 'light.b': lightB } };
+    card.hass = {
+      states: { 'input_select.room': { state: 'b' }, 'light.a': lightA, 'light.b': lightB },
+    } as never;
+
+    expect(internals(card).shouldUpdate(new Map([['hass', oldHass]]))).toBe(true);
+  });
+
+  it('shouldUpdate renders once when entity templates start failing, then again when they recover', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    internals(card)._config = { ...baseConfig, entities: ["${states['sensor.target'].state}"] };
+    const empty = () => ({ states: {} });
+    const withTarget = () => ({ states: { 'sensor.target': { state: 'light.kitchen' } } });
+
+    card.hass = empty() as never;
+    expect(internals(card).shouldUpdate(new Map([['hass', empty()]]))).toBe(true);
+    card.hass = empty() as never;
+    expect(internals(card).shouldUpdate(new Map([['hass', empty()]]))).toBe(false);
+    card.hass = withTarget() as never;
+    expect(internals(card).shouldUpdate(new Map([['hass', empty()]]))).toBe(true);
+  });
+
+  it('render removes host style properties that are no longer configured', () => {
+    internals(card)._helpers = { createHuiElement: () => document.createElement('div') };
+    card.hass = { states: {} } as never;
+    internals(card)._config = {
+      ...baseConfig,
+      card: undefined,
+      element: { type: 'state-icon' },
+      style: { '--a': '1', '--b': '2' },
+    };
+    internals(card).render();
+    expect(card.style.getPropertyValue('--b')).toBe('2');
+
+    internals(card)._config = {
+      ...baseConfig,
+      card: undefined,
+      element: { type: 'state-icon' },
+      style: { '--a': '3' },
+    };
+    internals(card).render();
+    expect(card.style.getPropertyValue('--a')).toBe('3');
+    expect(card.style.getPropertyValue('--b')).toBe('');
+  });
+
+  it('loads card helpers once for every instance and every setConfig', async () => {
+    const helpers = { createCardElement: vi.fn() };
+    const loader = vi.fn(async () => helpers);
+    (window as { loadCardHelpers?: unknown }).loadCardHelpers = loader;
+    const other = new ConfigTemplateCard();
+
+    await Promise.all([
+      internals(card).loadCardHelpers(),
+      internals(card).loadCardHelpers(),
+      internals(other).loadCardHelpers(),
+    ]);
+    await internals(card).loadCardHelpers();
+
+    expect(loader).toHaveBeenCalledOnce();
+    expect(internals(card)._helpers).toBe(helpers);
+    expect(internals(other)._helpers).toBe(helpers);
+  });
+
+  it('retries loading card helpers after a failure', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const helpers = { createCardElement: vi.fn() };
+    const loader = vi.fn().mockRejectedValueOnce(new Error('boom')).mockResolvedValueOnce(helpers);
+    (window as { loadCardHelpers?: unknown }).loadCardHelpers = loader;
+
+    await internals(card).loadCardHelpers();
+    expect(internals(card)._helpers).toBeUndefined();
+
+    await internals(card).loadCardHelpers();
+    expect(internals(card)._helpers).toBe(helpers);
+    expect(loader).toHaveBeenCalledTimes(2);
   });
 });
