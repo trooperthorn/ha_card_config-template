@@ -2,7 +2,7 @@
 
 ## What the card does
 
-`config-template-card` wraps one card, row, or picture-elements element. On every render it walks the wrapped configuration and builds a new copy in which every string containing `${` is replaced by the result of evaluating that string as JavaScript (the stored configuration is never modified), and asks Home Assistant's card helpers to create a fresh element from the result. The `entities` list names the entities whose state changes should trigger that re-evaluation.
+`config-template-card` wraps one card, row, or picture-elements element. On every render it walks the wrapped configuration and builds a new copy in which every string containing `${` is replaced by the result of evaluating that string as JavaScript (the stored configuration is never modified), and asks Home Assistant's card helpers to create an element from the result, reusing the previous element when the result is unchanged. The `entities` list names the entities whose state changes should trigger that re-evaluation.
 
 ## Template evaluation
 
@@ -20,7 +20,7 @@ A named variable whose name is not a valid JavaScript parameter name (`my-var`, 
 
 ## When the card re-renders
 
-`shouldUpdate` returns true when the configuration changed, when the card helpers arrived, or when any entity named in `entities` differs between the previous and current `hass` snapshot (state object identity, then `state`, `last_changed`, `last_updated`). Otherwise it returns false and the wrapped element keeps rendering with the `hass` it was created with.
+`shouldUpdate` returns true when the configuration changed, when the card helpers arrived, or when any entity named in `entities` differs between the previous and current `hass` snapshot (state object identity, then `state`, `last_changed`, `last_updated`). Otherwise it returns false and nothing is re-evaluated, but the wrapped element still receives the new `hass`: the card's `hass` setter pushes every snapshot into the cached element before `shouldUpdate` runs, so the wrapped card keeps its own live updates for entities not listed in `entities`.
 
 The helpers check is the fix for upstream issue 201. `loadCardHelpers` is asynchronous and stores the resolved helpers in a reactive `_helpers` field. When Home Assistant delivers the first `hass` before the helpers resolve, `render` returns an empty template, and the later `_helpers` change must be allowed through `shouldUpdate` or the card stays blank until a watched entity changes. Home Assistant 2026.6 made that ordering common on tab resume, which is why the report count rose then.
 
@@ -28,9 +28,15 @@ The helpers check is the fix for upstream issue 201. `loadCardHelpers` is asynch
 
 When the entity templates fail to evaluate, `shouldUpdate` allows one render so the error surfaces, then holds until they evaluate again, rather than re-rendering on every `hass` push.
 
+## The wrapped element is reused
+
+`render` caches the element it created together with a key: the kind (card, row or element) plus `JSON.stringify` of the evaluated configuration. When a later render produces the same key with the same card helpers, it sets `hass` on the cached element and returns it, and Lit leaves the node in place. Only a different key, or new helpers, creates a new element. A wrapped card is therefore no longer destroyed and rebuilt on every watched change, and between changes it receives every `hass` push (upstream issues 112, 144, 174, and 45).
+
+A configuration that JSON cannot compare faithfully, one holding a function, a symbol, a bigint or a cycle, gets no key and a new element on every render, which is the behaviour before the cache.
+
 ## What the card cannot do
 
-Because `render` returns a live element created by the helpers rather than a Lit template, Lit replaces the whole subtree each time `render` runs. The wrapped card is destroyed and rebuilt on every watched change, and between changes it receives no fresh `hass`. Upstream issues 112, 144, 174, and 45 all follow from that. A fix means caching the created element, pushing `hass` into it when the evaluated configuration is unchanged, and recreating it only when the configuration differs. That is a redesign, recorded in backlog.md.
+A watched change that alters the evaluated configuration still recreates the wrapped element, because the helpers offer no way to hand an existing element a new configuration that every card type honours. Cards that keep internal state (an open more-info dialog, a scrolled list) lose it at that point.
 
 ## The wrapped card fills its cell
 
