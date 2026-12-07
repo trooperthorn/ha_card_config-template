@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ConfigTemplateCard } from './config-template-card';
+import { splitTemplate } from './template';
 
 describe('ConfigTemplateCard logic', () => {
   const baseConfig = {
@@ -483,7 +484,7 @@ describe('ConfigTemplateCard logic', () => {
     expect(unchanged).toBe(false);
   });
 
-  it('_evaluateTemplate logs context and rethrows when expression evaluation fails', () => {
+  it('_evaluateTemplate logs context and returns null when expression evaluation fails', () => {
     card.hass = {
       states: {},
     } as never;
@@ -499,13 +500,13 @@ describe('ConfigTemplateCard logic', () => {
       return undefined;
     });
 
-    expect(() => {
-      (
-        card as unknown as {
-          _evaluateTemplate: (template: string) => unknown;
-        }
-      )._evaluateTemplate('${missing.value}');
-    }).toThrow();
+    const value = (
+      card as unknown as {
+        _evaluateTemplate: (template: string) => unknown;
+      }
+    )._evaluateTemplate('${missing.value}');
+
+    expect(value).toBeNull();
 
     expect(errorSpy).toHaveBeenCalledWith(
       'Failed to evaluate template expression',
@@ -699,16 +700,16 @@ describe('ConfigTemplateCard logic', () => {
     expect(internals(card).shouldUpdate(new Map([['hass', oldHass]]))).toBe(true);
   });
 
-  it('shouldUpdate renders once when entity templates start failing, then again when they recover', () => {
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    internals(card)._config = { ...baseConfig, entities: ["${states['sensor.target'].state}"] };
-    const empty = () => ({ states: {} });
-    const withTarget = () => ({ states: { 'sensor.target': { state: 'light.kitchen' } } });
+  it('shouldUpdate ignores a failing entity template, then re-renders when it resolves', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    internals(card)._config = { ...baseConfig, entities: ["${states['sensor.target'].state}", 'light.kitchen'] };
+    const kitchen = { state: 'on' };
+    const empty = () => ({ states: { 'light.kitchen': kitchen } });
+    const withTarget = () => ({ states: { 'light.kitchen': kitchen, 'sensor.target': { state: 'light.kitchen' } } });
 
     card.hass = empty() as never;
-    expect(internals(card).shouldUpdate(new Map([['hass', empty()]]))).toBe(true);
-    card.hass = empty() as never;
     expect(internals(card).shouldUpdate(new Map([['hass', empty()]]))).toBe(false);
+    expect(errorSpy).toHaveBeenCalled();
     card.hass = withTarget() as never;
     expect(internals(card).shouldUpdate(new Map([['hass', empty()]]))).toBe(true);
   });
@@ -969,5 +970,105 @@ describe('card size before the first render', () => {
     const { card, internals } = setup();
     internals._config = { type: 'custom:config-template-card', entities: ['sun.sun'], row: { type: 'section' } };
     expect(card.getCardSize()).toBe(1);
+  });
+});
+
+// Ported from upstream 0396ead (from upstream PR 159).
+describe('template errors keep the card rendering', () => {
+  const renderWith = (config: Record<string, unknown>) => {
+    const card = new ConfigTemplateCard();
+    const internals = card as unknown as { _config: unknown; _helpers: unknown; render: () => unknown };
+    const createCardElement = vi.fn((_config: unknown) => document.createElement('div'));
+    card.hass = { states: { 'sun.sun': { state: 'above_horizon' } }, user: { name: 'Dev' } } as never;
+    internals._helpers = { createCardElement };
+    internals._config = { type: 'custom:config-template-card', entities: ['sun.sun'], ...config };
+    const result = internals.render();
+    return { result, config: createCardElement.mock.calls[0]?.[0] as unknown as Record<string, unknown> };
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('replaces a failing whole-value template with null and a failing embedded one with <error>', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { result, config } = renderWith({
+      card: {
+        type: 'entities',
+        title: "${states['sensor.missing'].state}",
+        entities: [{ entity: 'sun.sun', name: "Sun is ${states['sun.sun'].state}, ${states['sensor.missing'].state}" }],
+      },
+    });
+
+    expect(result).toBeDefined();
+    expect(config).toEqual({
+      type: 'entities',
+      title: null,
+      entities: [{ entity: 'sun.sun', name: 'Sun is above_horizon, <error>' }],
+    });
+    // One log for the whole-value template and one for the failing embedded part, each with context.
+    expect(errorSpy).toHaveBeenCalledTimes(2);
+    expect(errorSpy).toHaveBeenCalledWith(
+      'Failed to evaluate template expression',
+      expect.objectContaining({
+        template: "Sun is ${states['sun.sun'].state}, ${states['sensor.missing'].state}",
+        expression: "states['sensor.missing'].state",
+        error: expect.any(TypeError),
+      }),
+    );
+  });
+
+  it('keeps rendering when a variable fails, with the variable set to null', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { config } = renderWith({
+      variables: { BROKEN: "states['sensor.missing'].state", OK: "states['sun.sun'].state" },
+      card: { type: 'entities', title: '${BROKEN === null ? "fallback" : BROKEN} / ${OK}' },
+    });
+
+    expect(config.title).toBe('fallback / above_horizon');
+    expect(errorSpy).toHaveBeenCalledWith(
+      'Failed to evaluate template expression',
+      expect.objectContaining({ variableName: 'BROKEN' }),
+    );
+  });
+
+  it('sets a failing array variable to null and keeps the others', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { config } = renderWith({
+      variables: ["states['sensor.missing'].state", "states['sun.sun'].state"],
+      card: { type: 'entities', a: '${vars[0]}', b: '${vars[1]}' },
+    });
+
+    expect(config).toEqual({ type: 'entities', a: null, b: 'above_horizon' });
+  });
+
+  it('logs a template literal that fails as a whole even when each part evaluates', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    // A backslash-u without hex digits is a syntax error inside a template literal.
+    const { config } = renderWith({ card: { type: 'entities', title: "C:\\users ${states['sun.sun'].state}" } });
+
+    expect(config.title).toBe('C:\\users above_horizon');
+    expect(errorSpy).toHaveBeenCalledOnce();
+    expect(errorSpy).toHaveBeenCalledWith(
+      'Failed to evaluate template expression',
+      expect.objectContaining({ error: expect.any(SyntaxError) }),
+    );
+  });
+});
+
+describe('splitTemplate', () => {
+  it('splits text and code parts, skipping braces inside strings and nested literals', () => {
+    expect(splitTemplate("a ${'}'} b ${`x${1}`} c ${{ k: 1 }.k}")).toEqual([
+      { kind: 'text', value: 'a ' },
+      { kind: 'code', value: "'}'" },
+      { kind: 'text', value: ' b ' },
+      { kind: 'code', value: '`x${1}`' },
+      { kind: 'text', value: ' c ' },
+      { kind: 'code', value: '{ k: 1 }.k' },
+    ]);
+  });
+
+  it('keeps an unterminated template as text', () => {
+    expect(splitTemplate('a ${b')).toEqual([{ kind: 'text', value: 'a ${b' }]);
   });
 });
