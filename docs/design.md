@@ -16,6 +16,8 @@ Variables are evaluated in order: dashboard-level `config_template_card_vars` fi
 
 Variables are evaluated once per `hass` snapshot, not once per template. The merged definitions, their values, and the compiled evaluator are cached in a `WeakMap` keyed by the `hass` object, and the cache is dropped when the configuration object changes. `shouldUpdate` builds the context for the new snapshot and `render` then reuses it, so a card with V variables and T templates evaluates V + T expressions per update instead of V × T. Every template in one render therefore sees the same variable values, including for variables that call `Date.now()`.
 
+The walk stops at any object whose `type` is `custom:config-template-card` and passes it through unevaluated. Such a nested card evaluates its own templates with its own variables; the outer card evaluating them would throw on the inner card's variable names and blank the outer card (upstream commit c0ecba8, PR 205).
+
 A named variable whose name is not a valid JavaScript parameter name (`my-var`, `class`) is not bound by name; it is still evaluated and is read as `vars['my-var']`, and the card logs a warning once. Previously such a name made the evaluator fail to compile and broke every template on the card.
 
 ## When the card re-renders

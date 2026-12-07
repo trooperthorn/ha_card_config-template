@@ -28,6 +28,7 @@ console.info(
 const UNBINDABLE_NAMES = new Set(['__code', 'eval']);
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 const bindableNameCache = new Map<string, boolean>();
+const NESTED_CARD_TYPE = 'custom:config-template-card';
 
 /**
  * Whether a named variable can be passed as a function parameter, so templates can
@@ -406,6 +407,12 @@ export class ConfigTemplateCard extends LitElement {
     }
 
     if (value !== null && typeof value === 'object') {
+      // A nested config-template-card evaluates its own templates with its own variables; the
+      // outer card evaluating them would fail on the inner card's variable names (upstream c0ecba8).
+      if ((value as ConfigObject).type === NESTED_CARD_TYPE) {
+        return value;
+      }
+
       const result: ConfigObject = {};
       for (const [key, item] of Object.entries(value)) {
         result[key] = this._evaluateValue(item);

@@ -833,3 +833,61 @@ describe('ConfigTemplateCard logic', () => {
     expect(loader).toHaveBeenCalledTimes(2);
   });
 });
+
+// Ported from upstream c0ecba8 (#205).
+describe('nested config-template-cards', () => {
+  const states = {
+    'input_boolean.switch': { state: 'on' },
+    'input_number.level': { state: '80' },
+  };
+
+  const inner = {
+    type: 'custom:config-template-card',
+    variables: { LEVEL: "states['input_number.level'].state" },
+    entities: ['input_number.level'],
+    card: { type: 'entities', entities: [{ entity: 'input_number.level', name: 'Inner: level ${parseInt(LEVEL)}' }] },
+  };
+
+  const renderWith = (config: Record<string, unknown>) => {
+    const card = new ConfigTemplateCard();
+    const internals = card as unknown as { _config: unknown; _helpers: unknown; render: () => unknown };
+    const createCardElement = vi.fn((_config: unknown) => document.createElement('div'));
+    card.hass = { states, user: { name: 'Dev' } } as never;
+    internals._helpers = { createCardElement };
+    internals._config = config;
+    internals.render();
+    return createCardElement;
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('leaves a nested card config for the inner card to evaluate', () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const createCardElement = renderWith({
+      type: 'custom:config-template-card',
+      variables: { SWITCH: "states['input_boolean.switch'].state" },
+      entities: ['input_boolean.switch'],
+      card: {
+        type: 'vertical-stack',
+        cards: [{ type: 'markdown', content: 'Outer: switch is ${SWITCH}' }, inner],
+      },
+    });
+
+    expect(createCardElement).toHaveBeenCalledWith({
+      type: 'vertical-stack',
+      cards: [{ type: 'markdown', content: 'Outer: switch is on' }, inner],
+    });
+    expect(errorSpy).not.toHaveBeenCalled();
+  });
+
+  it('lets the inner card render its own templates with its own variables', () => {
+    const createCardElement = renderWith(inner);
+
+    expect(createCardElement).toHaveBeenCalledWith({
+      type: 'entities',
+      entities: [{ entity: 'input_number.level', name: 'Inner: level 80' }],
+    });
+  });
+});

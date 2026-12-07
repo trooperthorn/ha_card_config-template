@@ -215,6 +215,10 @@ Both arrays and objects are supported, just like in card's local variables. It i
 
 [Troubleshooting](https://github.com/thomasloven/hass-config/wiki/Lovelace-Plugins)
 
+## Nesting config-template-cards
+
+A `custom:config-template-card` nested inside another one (for example inside a `vertical-stack`) evaluates its own templates with its own `variables`; the outer card leaves that part of its configuration untouched. Use dashboard-wide variables for values both need.
+
 ## Developers
 
 Clone the repository, run `corepack enable`, then `yarn install --immutable` and `yarn build`. The build runs lint, typecheck, the vitest suite, and rollup in that order. `dist/config-template-card.js` is committed; CI fails when it differs from a fresh build, so rebuild and commit it with every source change.
