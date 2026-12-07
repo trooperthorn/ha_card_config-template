@@ -7,6 +7,7 @@ import type {
   CardHelpers,
   ConfigObject,
   ConfigTemplateConfig,
+  CreatedElement,
   EvalContext,
   EvalVars,
   LovelacePanelWithVars,
@@ -54,6 +55,38 @@ const isBindableName = (name: string): boolean => {
   return bindable;
 };
 
+type ChildKind = 'card' | 'row' | 'element';
+
+interface CachedChild {
+  element: CreatedElement;
+  // Undefined when the configuration cannot be compared, which forces a new element every render.
+  key: string | undefined;
+  helpers: CardHelpers;
+}
+
+const UNCOMPARABLE = Symbol('uncomparable');
+
+/**
+ * A stable key for an evaluated configuration, or undefined when it holds values JSON cannot
+ * compare faithfully (functions, bigints, cycles); such a configuration is never reused.
+ */
+const configKey = (kind: ChildKind, config: ConfigObject): string | undefined => {
+  try {
+    return (
+      kind +
+      ':' +
+      JSON.stringify(config, (_key, value: unknown) => {
+        if (typeof value === 'function' || typeof value === 'symbol') {
+          throw UNCOMPARABLE;
+        }
+        return value;
+      })
+    );
+  } catch {
+    return undefined;
+  }
+};
+
 @customElement('config-template-card')
 export class ConfigTemplateCard extends LitElement {
   private static readonly _HELPERS_TIMEOUT_MS = 10000;
@@ -65,6 +98,10 @@ export class ConfigTemplateCard extends LitElement {
   public set hass(value: HomeAssistant | undefined) {
     const oldValue = this._hass;
     this._hass = value;
+    // Every push reaches the wrapped element, even when shouldUpdate then skips the render.
+    if (value && this._child) {
+      this._child.element.hass = value;
+    }
     this.requestUpdate('hass', oldValue);
   }
 
@@ -80,6 +117,8 @@ export class ConfigTemplateCard extends LitElement {
   private _contextConfig?: ConfigTemplateConfig;
   private _entitiesFailing = false;
   private _appliedStyleKeys: string[] = [];
+  // The wrapped element and the evaluated configuration it was created from, reused while that is unchanged.
+  private _child?: CachedChild;
 
   public setConfig(config: ConfigTemplateConfig): void {
     if (!config) {
@@ -221,12 +260,8 @@ export class ConfigTemplateCard extends LitElement {
     }
 
     const config = this._evaluateConfig(sourceConfig as ConfigObject);
-
-    const element = this._config.card
-      ? this._helpers.createCardElement(config)
-      : this._config.row
-        ? this._helpers.createRowElement(config)
-        : this._helpers.createHuiElement(config);
+    const kind: ChildKind = this._config.card ? 'card' : this._config.row ? 'row' : 'element';
+    const element = this._getChild(kind, config, this._helpers);
     element.hass = this.hass;
 
     if (this._config.element) {
@@ -245,6 +280,27 @@ export class ConfigTemplateCard extends LitElement {
     }
 
     return html` <div id="card" style="height: 100%;">${element}</div> `;
+  }
+
+  /**
+   * Returns the cached wrapped element when the kind, evaluated configuration and helpers are
+   * unchanged, so Lit keeps the same node; otherwise creates a new element and caches it.
+   */
+  private _getChild(kind: ChildKind, config: ConfigObject, helpers: CardHelpers): CreatedElement {
+    const key = configKey(kind, config);
+    const cached = this._child;
+    if (key !== undefined && cached && cached.key === key && cached.helpers === helpers) {
+      return cached.element;
+    }
+
+    const element =
+      kind === 'card'
+        ? helpers.createCardElement(config)
+        : kind === 'row'
+          ? helpers.createRowElement(config)
+          : helpers.createHuiElement(config);
+    this._child = { element, key, helpers };
+    return element;
   }
 
   /** Sets the host style properties and removes any a previous render set that are now gone. */

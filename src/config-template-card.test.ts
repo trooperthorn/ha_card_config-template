@@ -754,6 +754,71 @@ describe('ConfigTemplateCard logic', () => {
     expect(internals(other)._helpers).toBe(helpers);
   });
 
+  describe('wrapped element reuse', () => {
+    const setup = () => {
+      const helpers = {
+        createCardElement: vi.fn(() => document.createElement('div') as HTMLElement & { hass?: unknown }),
+      };
+      internals(card)._helpers = helpers;
+      internals(card)._config = {
+        ...baseConfig,
+        card: { type: 'entities', title: "${states['light.kitchen'].state}" },
+      };
+      const created = () => helpers.createCardElement.mock.results.map((r) => r.value);
+      return { helpers, created };
+    };
+
+    it('creates the element once when two renders produce the same configuration', () => {
+      const { helpers, created } = setup();
+      card.hass = { states: { 'light.kitchen': { state: 'on' } } } as never;
+      internals(card).render();
+
+      const nextHass = { states: { 'light.kitchen': { state: 'on' } } };
+      card.hass = nextHass as never;
+      internals(card).render();
+
+      expect(helpers.createCardElement).toHaveBeenCalledOnce();
+      expect(created()[0].hass).toBe(nextHass);
+    });
+
+    it('pushes hass into the element even when shouldUpdate skips the render', () => {
+      const { created } = setup();
+      const kitchen = { state: 'on' };
+      const firstHass = { states: { 'light.kitchen': kitchen, 'sensor.other': { state: '1' } } };
+      card.hass = firstHass as never;
+      internals(card).render();
+
+      const unwatchedHass = { states: { 'light.kitchen': kitchen, 'sensor.other': { state: '2' } } };
+      card.hass = unwatchedHass as never;
+
+      expect(internals(card).shouldUpdate(new Map([['hass', firstHass]]))).toBe(false);
+      expect(created()[0].hass).toBe(unwatchedHass);
+    });
+
+    it('recreates the element when the evaluated configuration changes', () => {
+      const { helpers, created } = setup();
+      card.hass = { states: { 'light.kitchen': { state: 'on' } } } as never;
+      internals(card).render();
+
+      card.hass = { states: { 'light.kitchen': { state: 'off' } } } as never;
+      internals(card).render();
+
+      expect(helpers.createCardElement).toHaveBeenCalledTimes(2);
+      expect(helpers.createCardElement).toHaveBeenLastCalledWith({ type: 'entities', title: 'off' });
+      expect(created()[1]).not.toBe(created()[0]);
+    });
+
+    it('recreates the element when the configuration holds a function', () => {
+      const { helpers } = setup();
+      internals(card)._config = { ...baseConfig, card: { type: 'entities', fn: '${() => 1}' } };
+      card.hass = { states: {} } as never;
+      internals(card).render();
+      internals(card).render();
+
+      expect(helpers.createCardElement).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it('retries loading card helpers after a failure', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const helpers = { createCardElement: vi.fn() };
