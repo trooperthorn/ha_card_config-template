@@ -27,7 +27,11 @@ The fork is built and tested against Home Assistant 2026.9. `hacs.json` states t
 <!-- ha-marketplace:exclude-start -->
 ## Installation
 
-Add `https://github.com/trooperthorn/ha_card_config-template` to HACS as a custom repository of type Dashboard, then download it. If the upstream card is already installed, remove it first so both do not register `config-template-card`. HACS serves the file at `/hacsfiles/ha_card_config-template/config-template-card.js`. Without HACS, copy `dist/config-template-card.js` to `<config>/www/` and register it as a module resource.
+On Home Assistant 2026.11 and later, install the card from the Marketplace, which replaces HACS:
+
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=trooperthorn&repository=ha_card_config-template&category=plugin)
+
+On Home Assistant versions before 2026.11, add `https://github.com/trooperthorn/ha_card_config-template` to HACS as a custom repository of type Dashboard, then download it. If the upstream card is already installed, remove it first so both do not register `config-template-card`. HACS serves the file at `/hacsfiles/ha_card_config-template/config-template-card.js`. Without HACS, copy `dist/config-template-card.js` to `<config>/www/` and register it as a module resource.
 <!-- ha-marketplace:exclude-end -->
 
 ## Options
