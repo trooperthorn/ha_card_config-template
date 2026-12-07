@@ -1,5 +1,15 @@
 # Decisions
 
+## 2026-12-07: three upstream fixes from 2026-11 taken
+
+Upstream `master` gained fixes in 2026-11 that apply to defects the fork shares. Each was ported by hand because the fork's evaluator (one variable context per `hass` snapshot, the cached wrapped element, template-literal evaluation of embedded templates) differs from upstream's.
+
+| Upstream item | Taken | Reason |
+| --- | --- | --- |
+| c0ecba8, PR 205 (nested config-template-cards evaluate their own templates) | yes | The outer card evaluated templates inside a nested `custom:config-template-card`, threw on the inner card's variable names, and rendered blank. Same change: `_evaluateValue` passes such an object through. |
+| 6646e09, PR 236 (card size before the first render, issue 45) | yes, adapted | Masonry views put every card in the first column because `getCardSize` reported 1 before Lit rendered. Upstream keeps a one-shot measured element; the fork builds the wrapped card through its existing element cache instead, so the first render reuses it by key. |
+| 0396ead (keep rendering when a template fails, from PR 159) | yes, adapted | One throwing template blanked the whole card. Fallbacks match upstream (`null` for a whole-value template or a variable, `<error>` for an embedded part) and the fork's context-rich log is kept. The fork still evaluates an embedded string as one template literal and splits it into parts, with upstream's splitter, only when that fails, so escape handling in working templates is unchanged. A failing `entities` entry is dropped from the watched list rather than triggering the render-and-hold path. |
+
 ## 2026-12-06: `useDefineForClassFields: false`, and esbuild for the production build
 
 With `target: es2022` TypeScript defaults to define semantics for class fields, so the released bundle declared `_config` and `_helpers` as instance fields that hid the accessors Lit's legacy `@state` decorator installs on the prototype. Assigning `_config` in `setConfig` then queued no update, and a configuration change only reached the screen if a watched entity also changed. Lit documents `useDefineForClassFields: false` as required with `experimentalDecorators`; a test now checks that neither field is an own property.
