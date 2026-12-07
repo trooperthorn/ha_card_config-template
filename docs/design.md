@@ -2,7 +2,7 @@
 
 ## What the card does
 
-`config-template-card` wraps one card, row, or picture-elements element. On every render it deep-clones the wrapped configuration, walks it, replaces every string containing `${` with the result of evaluating that string as JavaScript, and asks Home Assistant's card helpers to create a fresh element from the result. The `entities` list names the entities whose state changes should trigger that re-evaluation.
+`config-template-card` wraps one card, row, or picture-elements element. On every render it walks the wrapped configuration and builds a new copy in which every string containing `${` is replaced by the result of evaluating that string as JavaScript (the stored configuration is never modified), and asks Home Assistant's card helpers to create a fresh element from the result. The `entities` list names the entities whose state changes should trigger that re-evaluation.
 
 ## Template evaluation
 
@@ -14,13 +14,19 @@ A value that is exactly one `${...}` with no further `${` inside is evaluated ba
 
 Variables are evaluated in order: dashboard-level `config_template_card_vars` first, then the card's own `variables`. A card variable can therefore reference a dashboard variable, and a card definition with the same name as a dashboard definition wins.
 
+Variables are evaluated once per `hass` snapshot, not once per template. The merged definitions, their values, and the compiled evaluator are cached in a `WeakMap` keyed by the `hass` object, and the cache is dropped when the configuration object changes. `shouldUpdate` builds the context for the new snapshot and `render` then reuses it, so a card with V variables and T templates evaluates V + T expressions per update instead of V × T. Every template in one render therefore sees the same variable values, including for variables that call `Date.now()`.
+
+A named variable whose name is not a valid JavaScript parameter name (`my-var`, `class`) is not bound by name; it is still evaluated and is read as `vars['my-var']`, and the card logs a warning once. Previously such a name made the evaluator fail to compile and broke every template on the card.
+
 ## When the card re-renders
 
 `shouldUpdate` returns true when the configuration changed, when the card helpers arrived, or when any entity named in `entities` differs between the previous and current `hass` snapshot (state object identity, then `state`, `last_changed`, `last_updated`). Otherwise it returns false and the wrapped element keeps rendering with the `hass` it was created with.
 
 The helpers check is the fix for upstream issue 201. `loadCardHelpers` is asynchronous and stores the resolved helpers in a reactive `_helpers` field. When Home Assistant delivers the first `hass` before the helpers resolve, `render` returns an empty template, and the later `_helpers` change must be allowed through `shouldUpdate` or the card stays blank until a watched entity changes. Home Assistant 2026.6 made that ordering common on tab resume, which is why the report count rose then.
 
-`entities` may also be one template string that evaluates to an array; `shouldUpdate` expands it before comparing.
+`entities` may also be one template string that evaluates to an array. `shouldUpdate` expands the list against both the previous and the current snapshot and re-renders when the lists differ, so a list that switches entities (driven by an `input_select`, say) is picked up even when none of the listed entities changed.
+
+When the entity templates fail to evaluate, `shouldUpdate` allows one render so the error surfaces, then holds until they evaluate again, rather than re-rendering on every `hass` push.
 
 ## What the card cannot do
 
