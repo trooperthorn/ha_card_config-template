@@ -120,6 +120,8 @@ export class ConfigTemplateCard extends LitElement {
   private _appliedStyleKeys: string[] = [];
   // The wrapped element and the evaluated configuration it was created from, reused while that is unchanged.
   private _child?: CachedChild;
+  // Settles once loadCardHelpers has finished, whether or not it found the helpers.
+  private _helpersLoading?: Promise<void>;
 
   public setConfig(config: ConfigTemplateConfig): void {
     if (!config) {
@@ -150,7 +152,7 @@ export class ConfigTemplateCard extends LitElement {
 
     this._config = config;
 
-    this.loadCardHelpers();
+    this._helpersLoading = this.loadCardHelpers();
   }
 
   private getLovelacePanel() {
@@ -244,14 +246,43 @@ export class ConfigTemplateCard extends LitElement {
   }
 
   public getCardSize(): number | Promise<number> {
-    if (this.shadowRoot) {
-      const element = this.shadowRoot.querySelector('#card > *') as LovelaceCard;
-      if (element) {
-        return computeCardSize(element);
-      }
+    const element = this.shadowRoot?.querySelector('#card > *') as LovelaceCard | null | undefined;
+    if (element) {
+      return computeCardSize(element);
+    }
+
+    // A masonry view sizes each card before adding it to the page, and Lit does not render until
+    // then, so measure the wrapped card off the page instead of reporting 1 (upstream 6646e09).
+    if (this._config?.card) {
+      return this._measureUnrendered();
     }
 
     return 1;
+  }
+
+  /**
+   * Builds the wrapped card through the same cache render uses, so the first render reuses the
+   * measured element instead of creating another.
+   */
+  private async _measureUnrendered(): Promise<number> {
+    if (!this._helpers) {
+      await this._helpersLoading;
+    }
+    const hass = this.hass;
+    const helpers = this._helpers;
+    const sourceConfig = this._config?.card;
+    if (!hass || !helpers || !sourceConfig) {
+      return 1;
+    }
+
+    try {
+      const element = this._getChild('card', this._evaluateConfig(sourceConfig as ConfigObject), helpers);
+      element.hass = hass;
+      return await computeCardSize(element as unknown as LovelaceCard);
+    } catch (error) {
+      console.error('config-template-card: unable to measure the card before its first render', error);
+      return 1;
+    }
   }
 
   protected render(): TemplateResult | void {

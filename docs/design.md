@@ -34,6 +34,8 @@ When the entity templates fail to evaluate, `shouldUpdate` allows one render so 
 
 `render` caches the element it created together with a key: the kind (card, row or element) plus `JSON.stringify` of the evaluated configuration. When a later render produces the same key with the same card helpers, it sets `hass` on the cached element and returns it, and Lit leaves the node in place. Only a different key, or new helpers, creates a new element. A wrapped card is therefore no longer destroyed and rebuilt on every watched change, and between changes it receives every `hass` push (upstream issues 112, 144, 174, and 45).
 
+The same cache serves `getCardSize` before the first render. A masonry view asks each card for its size before adding it to the page, and Lit does not render a card until it is on the page, so the shadow root is still empty and the card used to report 1, which put every config-template-card in the first column (upstream issue 45). When the card wraps a `card` and has not rendered yet, `getCardSize` waits for the card helpers, evaluates the configuration, creates the wrapped card through the cache, and returns that card's size; the first render then finds the same key and reuses the element. Rows and picture-elements elements still report 1. Upstream commit 6646e09 does the same with a separate one-shot slot for the measured element; the fork's key cache already provides the reuse.
+
 A configuration that JSON cannot compare faithfully, one holding a function, a symbol, a bigint or a cycle, gets no key and a new element on every render, which is the behaviour before the cache.
 
 ## What the card cannot do

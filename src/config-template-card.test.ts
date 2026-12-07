@@ -891,3 +891,83 @@ describe('nested config-template-cards', () => {
     });
   });
 });
+
+// Ported from upstream 6646e09 (#236, issue 45).
+describe('card size before the first render', () => {
+  type SizeInternals = {
+    _config: unknown;
+    _helpers: unknown;
+    _helpersLoading?: Promise<void>;
+    render: () => unknown;
+  };
+
+  const setup = () => {
+    const card = new ConfigTemplateCard();
+    const internals = card as unknown as SizeInternals;
+    const createCardElement = vi.fn((config: { rows?: number }) =>
+      Object.assign(document.createElement('div'), { getCardSize: () => config.rows ?? 0 }),
+    );
+    card.hass = { states: { 'sun.sun': { state: 'above_horizon' } }, user: { name: 'Dev' } } as never;
+    internals._helpers = { createCardElement };
+    internals._config = {
+      type: 'custom:config-template-card',
+      entities: ['sun.sun'],
+      card: { type: 'entities', rows: '${4 + 3}' },
+    };
+    return { card, internals, createCardElement };
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('measures the evaluated wrapped card instead of reporting 1', async () => {
+    const { card } = setup();
+    await expect(card.getCardSize()).resolves.toBe(7);
+  });
+
+  it('reuses the measured card for the first render', async () => {
+    const { card, internals, createCardElement } = setup();
+    await card.getCardSize();
+    const measured = createCardElement.mock.results[0].value;
+    internals.render();
+
+    expect(createCardElement).toHaveBeenCalledOnce();
+    expect((measured as { hass?: unknown }).hass).toBe(card.hass);
+  });
+
+  it('waits for the card helpers to load', async () => {
+    const { card, internals } = setup();
+    const createCardElement = vi.fn(() => Object.assign(document.createElement('div'), { getCardSize: () => 5 }));
+    internals._helpers = undefined;
+    internals._helpersLoading = Promise.resolve().then(() => {
+      internals._helpers = { createCardElement };
+    });
+    await expect(card.getCardSize()).resolves.toBe(5);
+  });
+
+  it('reports 1 when the helpers never load', async () => {
+    const { card, internals } = setup();
+    internals._helpers = undefined;
+    internals._helpersLoading = Promise.resolve();
+    await expect(card.getCardSize()).resolves.toBe(1);
+  });
+
+  it('reports 1 and logs when building the card throws', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { card, internals } = setup();
+    internals._helpers = {
+      createCardElement: () => {
+        throw new Error('boom');
+      },
+    };
+    await expect(card.getCardSize()).resolves.toBe(1);
+    expect(errorSpy).toHaveBeenCalled();
+  });
+
+  it('reports 1 for rows and elements', () => {
+    const { card, internals } = setup();
+    internals._config = { type: 'custom:config-template-card', entities: ['sun.sun'], row: { type: 'section' } };
+    expect(card.getCardSize()).toBe(1);
+  });
+});
