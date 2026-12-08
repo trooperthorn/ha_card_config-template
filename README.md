@@ -245,6 +245,21 @@ Both arrays and objects are supported, just like in card's local variables. It i
 
 [Troubleshooting](https://github.com/thomasloven/hass-config/wiki/Lovelace-Plugins)
 
+## When a template fails
+
+If a template or variable throws an error (for example reading `.state` of an entity that does not exist), the error is logged to the browser console with the template and variables involved, and the card keeps rendering:
+
+- A value that is a single template becomes `null`, so the wrapped card falls back to its default (for example the entity's own name).
+- A template inside a longer string is replaced by `<error>`.
+- A variable that fails becomes `null`.
+- An entry in `entities` that fails is not watched until it evaluates again.
+
+Use optional chaining for entities that may be missing: `${states['sensor.maybe']?.state ?? 'unknown'}`.
+
+## Nesting config-template-cards
+
+A `custom:config-template-card` nested inside another one (for example inside a `vertical-stack`) evaluates its own templates with its own `variables`; the outer card leaves that part of its configuration untouched. Use dashboard-wide variables for values both need.
+
 ## Developers
 
 Clone the repository, run `corepack enable`, then `yarn install --immutable` and `yarn build`. The build runs lint, typecheck, the vitest suite, and rollup in that order. `dist/config-template-card.js` is committed; CI fails when it differs from a fresh build, so rebuild and commit it with every source change.

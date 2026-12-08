@@ -16,7 +16,19 @@ Variables are evaluated in order: dashboard-level `config_template_card_vars` fi
 
 Variables are evaluated once per `hass` snapshot, not once per template. The merged definitions, their values, and the compiled evaluator are cached in a `WeakMap` keyed by the `hass` object, and the cache is dropped when the configuration object changes. `shouldUpdate` builds the context for the new snapshot and `render` then reuses it, so a card with V variables and T templates evaluates V + T expressions per update instead of V × T. Every template in one render therefore sees the same variable values, including for variables that call `Date.now()`.
 
+The walk stops at any object whose `type` is `custom:config-template-card` and passes it through unevaluated. Such a nested card evaluates its own templates with its own variables; the outer card evaluating them would throw on the inner card's variable names and blank the outer card (upstream commit c0ecba8, PR 205).
+
 A named variable whose name is not a valid JavaScript parameter name (`my-var`, `class`) is not bound by name; it is still evaluated and is read as `vars['my-var']`, and the card logs a warning once. Previously such a name made the evaluator fail to compile and broke every template on the card.
+
+## When a template fails
+
+A template or variable that throws is logged to the console with the template, the failing expression, the variable name, and the variable definitions and values, and the card keeps rendering with a substitute value (upstream commit 0396ead, from upstream PR 159):
+
+- A value that is exactly one `${...}` becomes `null`, so the wrapped card falls back to its default for that option.
+- A string with embedded templates is first evaluated as one template literal, as above. When that throws, it is split into text and `${...}` parts (the splitter in `src/template.ts` is upstream's) and each part is evaluated on its own; a failing part becomes `<error>` and the rest of the string still renders. Text parts in this fallback are taken as written, without template-literal escape processing. If every part succeeds on its own, the literal itself was at fault (an invalid escape such as `C:\users`) and that failure is logged.
+- A variable that fails becomes `null`, and the context is still cached for that snapshot.
+
+Before this, one throwing template made `render` throw and the card rendered blank. Upstream always evaluates embedded templates part by part; the fork keeps the single template-literal evaluation for the normal case so escape sequences in the text behave as before, and splits only on failure.
 
 ## When the card re-renders
 
@@ -26,11 +38,13 @@ The helpers check is the fix for upstream issue 201. `loadCardHelpers` is asynch
 
 `entities` may also be one template string that evaluates to an array. `shouldUpdate` expands the list against both the previous and the current snapshot and re-renders when the lists differ, so a list that switches entities (driven by an `input_select`, say) is picked up even when none of the listed entities changed.
 
-When the entity templates fail to evaluate, `shouldUpdate` allows one render so the error surfaces, then holds until they evaluate again, rather than re-rendering on every `hass` push.
+An entity template that fails is logged and left out of the list for that snapshot, so the remaining entities are still watched and the card re-renders once the template resolves. If resolving the list throws for any other reason, `shouldUpdate` allows one render so the error surfaces, then holds until the list resolves again, rather than re-rendering on every `hass` push.
 
 ## The wrapped element is reused
 
 `render` caches the element it created together with a key: the kind (card, row or element) plus `JSON.stringify` of the evaluated configuration. When a later render produces the same key with the same card helpers, it sets `hass` on the cached element and returns it, and Lit leaves the node in place. Only a different key, or new helpers, creates a new element. A wrapped card is therefore no longer destroyed and rebuilt on every watched change, and between changes it receives every `hass` push (upstream issues 112, 144, 174, and 45).
+
+The same cache serves `getCardSize` before the first render. A masonry view asks each card for its size before adding it to the page, and Lit does not render a card until it is on the page, so the shadow root is still empty and the card used to report 1, which put every config-template-card in the first column (upstream issue 45). When the card wraps a `card` and has not rendered yet, `getCardSize` waits for the card helpers, evaluates the configuration, creates the wrapped card through the cache, and returns that card's size; the first render then finds the same key and reuses the element. Rows and picture-elements elements still report 1. Upstream commit 6646e09 does the same with a separate one-shot slot for the measured element; the fork's key cache already provides the reuse.
 
 A configuration that JSON cannot compare faithfully, one holding a function, a symbol, a bigint or a cycle, gets no key and a new element on every render, which is the behaviour before the cache.
 

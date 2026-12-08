@@ -15,6 +15,7 @@ import type {
   WindowWithCardHelpers,
 } from './types';
 import { CARD_VERSION } from './const';
+import { splitTemplate } from './template';
 
 /* eslint no-console: 0 */
 console.info(
@@ -28,6 +29,10 @@ console.info(
 const UNBINDABLE_NAMES = new Set(['__code', 'eval']);
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/;
 const bindableNameCache = new Map<string, boolean>();
+const NESTED_CARD_TYPE = 'custom:config-template-card';
+// Shown in place of a template embedded in a longer string when that template fails.
+const EMBEDDED_ERROR_TEXT = '<error>';
+const EMBEDDED_ERROR = Symbol('embedded-error');
 
 /**
  * Whether a named variable can be passed as a function parameter, so templates can
@@ -119,6 +124,8 @@ export class ConfigTemplateCard extends LitElement {
   private _appliedStyleKeys: string[] = [];
   // The wrapped element and the evaluated configuration it was created from, reused while that is unchanged.
   private _child?: CachedChild;
+  // Settles once loadCardHelpers has finished, whether or not it found the helpers.
+  private _helpersLoading?: Promise<void>;
 
   public setConfig(config: ConfigTemplateConfig): void {
     if (!config) {
@@ -149,7 +156,7 @@ export class ConfigTemplateCard extends LitElement {
 
     this._config = config;
 
-    this.loadCardHelpers();
+    this._helpersLoading = this.loadCardHelpers();
   }
 
   private getLovelacePanel() {
@@ -199,8 +206,9 @@ export class ConfigTemplateCard extends LitElement {
     try {
       currentIds = this._resolveEntityIds(hass);
     } catch {
-      // The evaluator has already logged the failure. Render once so the error surfaces,
-      // then hold until the templates evaluate again rather than re-rendering on every push.
+      // Template failures no longer throw: the evaluator logs them and substitutes a fallback,
+      // and _resolveEntityIds drops entries that failed. This guards anything else that throws:
+      // render once so it surfaces, then hold until the list resolves again.
       const firstFailure = !this._entitiesFailing;
       this._entitiesFailing = true;
       return firstFailure;
@@ -237,20 +245,51 @@ export class ConfigTemplateCard extends LitElement {
       entityList = rawEntities;
     }
 
-    return entityList.map((entity) =>
-      typeof entity === 'string' ? String(this._evaluateTemplate(entity, hass)) : String(entity),
-    );
+    // A failing entity template evaluates to null and is left out rather than watched as 'null'.
+    return entityList
+      .map((entity) => (typeof entity === 'string' ? this._evaluateTemplate(entity, hass) : entity))
+      .filter((entity) => entity !== null && entity !== undefined)
+      .map((entity) => String(entity));
   }
 
   public getCardSize(): number | Promise<number> {
-    if (this.shadowRoot) {
-      const element = this.shadowRoot.querySelector('#card > *') as LovelaceCard;
-      if (element) {
-        return computeCardSize(element);
-      }
+    const element = this.shadowRoot?.querySelector('#card > *') as LovelaceCard | null | undefined;
+    if (element) {
+      return computeCardSize(element);
+    }
+
+    // A masonry view sizes each card before adding it to the page, and Lit does not render until
+    // then, so measure the wrapped card off the page instead of reporting 1 (upstream 6646e09).
+    if (this._config?.card) {
+      return this._measureUnrendered();
     }
 
     return 1;
+  }
+
+  /**
+   * Builds the wrapped card through the same cache render uses, so the first render reuses the
+   * measured element instead of creating another.
+   */
+  private async _measureUnrendered(): Promise<number> {
+    if (!this._helpers) {
+      await this._helpersLoading;
+    }
+    const hass = this.hass;
+    const helpers = this._helpers;
+    const sourceConfig = this._config?.card;
+    if (!hass || !helpers || !sourceConfig) {
+      return 1;
+    }
+
+    try {
+      const element = this._getChild('card', this._evaluateConfig(sourceConfig as ConfigObject), helpers);
+      element.hass = hass;
+      return await computeCardSize(element as unknown as LovelaceCard);
+    } catch (error) {
+      console.error('config-template-card: unable to measure the card before its first render', error);
+      return 1;
+    }
   }
 
   protected render(): TemplateResult | void {
@@ -406,6 +445,12 @@ export class ConfigTemplateCard extends LitElement {
     }
 
     if (value !== null && typeof value === 'object') {
+      // A nested config-template-card evaluates its own templates with its own variables; the
+      // outer card evaluating them would fail on the inner card's variable names (upstream c0ecba8).
+      if ((value as ConfigObject).type === NESTED_CARD_TYPE) {
+        return value;
+      }
+
       const result: ConfigObject = {};
       for (const [key, item] of Object.entries(value)) {
         result[key] = this._evaluateValue(item);
@@ -465,15 +510,16 @@ export class ConfigTemplateCard extends LitElement {
       evaluator,
     };
 
+    // A variable that fails is logged and set to null, so the templates that do not depend on it
+    // still render (upstream 0396ead).
     arrayVars.forEach((expression, index) => {
-      context.vars.push(this._runExpression(context, expression, template, `variables[${index}]`));
+      context.vars.push(this._runExpression(context, expression, template, `variables[${index}]`, null));
     });
 
     for (const [name, expression] of Object.entries(namedVars)) {
-      context.vars[name] = this._runExpression(context, expression, template, name);
+      context.vars[name] = this._runExpression(context, expression, template, name, null);
     }
 
-    // Only cache a context whose variables all evaluated; a throw above skips this.
     if (hass) {
       this._contexts.set(hass, context);
     }
@@ -481,27 +527,51 @@ export class ConfigTemplateCard extends LitElement {
     return context;
   }
 
-  private _runExpression(context: EvalContext, expression: unknown, template: string, variableName: string): unknown {
+  /** Runs one expression with the context's variables bound; throws what the expression throws. */
+  private _invoke(context: EvalContext, expression: string): unknown {
+    const boundValues = context.boundNames.map((name) => context.vars[name]);
+    return context.evaluator(context.hass, context.states, context.user, context.vars, ...boundValues, expression);
+  }
+
+  /**
+   * Runs one template or variable expression. A failure is logged with its context and replaced
+   * by `fallback`, so one broken template does not blank the whole card (upstream 0396ead).
+   */
+  private _runExpression(
+    context: EvalContext,
+    expression: unknown,
+    template: string,
+    variableName: string,
+    fallback: unknown,
+  ): unknown {
     if (typeof expression !== 'string') {
       return expression;
     }
 
-    const boundValues = context.boundNames.map((name) => context.vars[name]);
-
     try {
-      return context.evaluator(context.hass, context.states, context.user, context.vars, ...boundValues, expression);
+      return this._invoke(context, expression);
     } catch (error) {
-      console.error('Failed to evaluate template expression', {
-        template,
-        expression,
-        variableName,
-        namedVariables: context.namedVars,
-        arrayVariables: context.arrayVars,
-        evaluatedVariables: context.vars,
-        error,
-      });
-      throw error;
+      this._logFailure(context, template, expression, variableName, error);
+      return fallback;
     }
+  }
+
+  private _logFailure(
+    context: EvalContext,
+    template: string,
+    expression: string,
+    variableName: string,
+    error: unknown,
+  ): void {
+    console.error('Failed to evaluate template expression', {
+      template,
+      expression,
+      variableName,
+      namedVariables: context.namedVars,
+      arrayVariables: context.arrayVars,
+      evaluatedVariables: context.vars,
+      error,
+    });
   }
 
   private _evaluateTemplate(template: string, hassOverride?: HomeAssistant): unknown {
@@ -515,10 +585,46 @@ export class ConfigTemplateCard extends LitElement {
       template.startsWith('${') && template.endsWith('}') && !template.slice(2, -1).includes('${');
 
     if (isSingleExpression) {
-      // A bare expression keeps its JavaScript type; anything else becomes a string.
-      return this._runExpression(context, template.substring(2, template.length - 1), template, 'template');
+      // A bare expression keeps its JavaScript type; a failure becomes null so the wrapped card
+      // falls back to its default for that option.
+      return this._runExpression(context, template.substring(2, template.length - 1), template, 'template', null);
     }
 
-    return this._runExpression(context, '`' + template.replace(/`/g, '\\`') + '`', template, 'template');
+    // Anything else is one template literal and becomes a string.
+    const literal = '`' + template.replace(/`/g, '\\`') + '`';
+    try {
+      return this._invoke(context, literal);
+    } catch (literalError) {
+      return this._evaluateParts(context, template, literal, literalError);
+    }
+  }
+
+  /**
+   * Evaluates an embedded template part by part after the whole literal failed, so only the
+   * failing parts become `<error>` and the rest of the string still renders.
+   */
+  private _evaluateParts(context: EvalContext, template: string, literal: string, literalError: unknown): string {
+    let partFailed = false;
+    const result = splitTemplate(template)
+      .map((part) => {
+        if (part.kind === 'text') {
+          return part.value;
+        }
+        const value = this._runExpression(context, part.value, template, 'template', EMBEDDED_ERROR);
+        if (value === EMBEDDED_ERROR) {
+          partFailed = true;
+          return EMBEDDED_ERROR_TEXT;
+        }
+        return String(value);
+      })
+      .join('');
+
+    if (!partFailed) {
+      // Every part evaluated on its own, so the literal itself was at fault (an invalid escape
+      // sequence in the text, say); report that so the difference does not pass silently.
+      this._logFailure(context, template, literal, 'template', literalError);
+    }
+
+    return result;
   }
 }
