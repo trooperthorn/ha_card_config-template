@@ -2,9 +2,11 @@
 
 📝 Templatable Configuration Card
 
+<!-- ha-marketplace:exclude-start -->
 [![GitHub Release][releases-shield]][releases]
 [![License][license-shield]](LICENSE.md)
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg?style=for-the-badge)](https://github.com/hacs/integration)
+<!-- ha-marketplace:exclude-end -->
 
 ![Project Maintenance][maintenance-shield]
 [![GitHub Activity][commits-shield]][commits]
@@ -16,15 +18,43 @@ This card is for [Lovelace](https://www.home-assistant.io/lovelace) on [Home Ass
 
 ## About this fork
 
-This repository is a maintained fork of [iantrich/config-template-card](https://github.com/iantrich/config-template-card). It starts from upstream's Lit 3 rebuild (2.0.0-b2) and adds the fixes that upstream left in open pull requests: the card no longer disappears when Home Assistant delivers the card helpers after the first render (upstream #201), templates embedded inside longer strings work again (#190), multi-statement `${ }` blocks and templated `entities` lists work again (#191, #192), and the wrapped card fills its grid or stack cell (#158). The reasoning behind each change is in [docs/README.md](docs/README.md).
+This repository is a maintained fork of [iantrich/config-template-card](https://github.com/iantrich/config-template-card). It was started in September 2026 from upstream's Lit 3 rebuild (2.0.0-b2), when the fixes for the card disappearing after a late card-helpers load (upstream #201), for templates embedded in longer strings (#190), for multi-statement `${ }` blocks and templated `entities` lists (#191, #192), and for the wrapped card filling its grid or stack cell (#158) were still open upstream. Upstream closed all of those as fixed in its 2.0.0 release and has since shipped up to 2.4.0, so they no longer set the fork apart. The reasoning behind each fork change is in [docs/README.md](docs/README.md).
+
+Compared on 2026-12-07 with upstream `master` at 2.4.0, the fork is 10 commits ahead and 52 behind.
+
+What the fork does that upstream 2.4.0 does not:
+
+- It keeps the wrapped card, row or element when a watched entity changes but the kind, the evaluated configuration and the card helpers are the same, and pushes each `hass` update into that element in place. Upstream builds a new element on every render, so a wrapped card is torn down and rebuilt whenever a watched entity changes, even when none of its templated values did.
+- It loads the card helpers once for every card on the page through one shared loader, and a failed load is not cached, so the next `setConfig` tries again. Upstream starts a separate wait-and-load for each card on every `setConfig`, which in the dashboard editor means one per edit.
+- It removes host `style` properties (the picture-elements positioning) that an earlier render set and the current configuration no longer has. Upstream only ever sets them, so a property removed from the configuration stays on the card until the card is recreated.
+- A named variable whose name cannot be a JavaScript parameter, such as `class`, is not bound as a bare name; the card logs a warning and the value stays readable as `vars['class']`. In upstream such a name stops every template on the card from evaluating.
+- It commits `dist/config-template-card.js` and CI fails when that file differs from a fresh build, so HACS can install from the git tree; `hacs.json` declares the tested Home Assistant floor; versions are CalVer; and each release carries the bundle's SHA-256 next to it.
+
+What upstream 2.4.0 has that the fork does not yet have:
+
+- A failing template is logged and replaced (by `<error>` inside a longer string, or `null` for a whole value), so the rest of the card keeps rendering. In the fork, a template that throws aborts that render.
+- A nested `custom:config-template-card` evaluates its own templates with its own variables. The fork evaluates them in the outer card with the outer card's variables, so an inner template that uses the inner card's own variables fails.
+- `getCardSize` measures the inner card before the first render, so a masonry view places the card correctly (upstream #45).
+- A `$! ` prefix that passes a value through without templating.
+- `config` and `output` template variables, `staticVariables` evaluated once per configuration, and async templates and variables (`await` and Promises).
+- `config_template_card_vars` on a view, and `config_template_card_entities` on the dashboard or a view, watched by every card there. Upstream finds the current view from the URL, not from the private frontend field the fork declined to read.
+- `*` wildcards in `entities` (upstream #95).
+- The special watched entities `_resize` and `_energy_collection_key` (or another `_energy` collection), which re-evaluate the card on window resize and when the energy date selection changes.
+- A bundle lowered to ES2017 for older WebViews, and README recipes, including translated states and attributes (upstream #102).
 
 ## Minimum Home Assistant version
 
 The fork is built and tested against Home Assistant 2026.9. `hacs.json` states that floor. Older releases are not tested; the card uses only `window.loadCardHelpers`, so it may work on them, but that is unverified.
 
+<!-- ha-marketplace:exclude-start -->
 ## Installation
 
-Add `https://github.com/trooperthorn/ha_card_config-template` to HACS as a custom repository of type Dashboard, then download it. If the upstream card is already installed, remove it first so both do not register `config-template-card`. HACS serves the file at `/hacsfiles/ha_card_config-template/config-template-card.js`. Without HACS, copy `dist/config-template-card.js` to `<config>/www/` and register it as a module resource.
+On Home Assistant 2026.11 and later, install the card from the Marketplace, which replaces HACS:
+
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=trooperthorn&repository=ha_card_config-template&category=plugin)
+
+On Home Assistant versions before 2026.11, add `https://github.com/trooperthorn/ha_card_config-template` to HACS as a custom repository of type Dashboard, then download it. If the upstream card is already installed, remove it first so both do not register `config-template-card`. HACS serves the file at `/hacsfiles/ha_card_config-template/config-template-card.js`. Without HACS, copy `dist/config-template-card.js` to `<config>/www/` and register it as a module resource.
+<!-- ha-marketplace:exclude-end -->
 
 ## Options
 
