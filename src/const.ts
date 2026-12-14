@@ -1,1 +1,1 @@
-export const CARD_VERSION = '2026.12.06.1';
+export const CARD_VERSION = '2026.12.08.1';
